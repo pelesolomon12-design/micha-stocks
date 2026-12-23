@@ -4,21 +4,27 @@
  *
  * משתני סביבה נדרשים:
  *   MICHA_STOCKS_CHANNEL_ID - מזהה ערוץ YouTube
- *   GEMINI_API_KEY          - מפתח Gemini API
+ *   (הסיכום נעשה ע"י Claude Code המקומי – `claude -p` – דרך המנוי, בלי מפתח API)
  *   RESEND_API_KEY          - מפתח Resend API
  *   EMAIL_TO                - כתובת נמען (אפשר כמה, מופרדים בפסיק)
  */
 import fs from "fs";
 import path from "path";
+import os from "os";
+import { spawn } from "child_process";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATE_FILE = path.join(__dirname, "..", "digest-state.json");
+const ENV_FILE = path.join(__dirname, "..", ".env");
+if (fs.existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
+
+// חלון קבוע: מסכמים רק סרטונים מהימים האחרונים (כמו שהיה ב-Railway)
+const LOOKBACK_DAYS = 2;
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
 const CHANNEL_ID = process.env.MICHA_STOCKS_CHANNEL_ID!;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY!;
 const RESEND_API_KEY = process.env.RESEND_API_KEY!;
 const EMAIL_TO = process.env.EMAIL_TO!;
 
@@ -86,7 +92,7 @@ async function getRecentVideos(sinceDate: Date): Promise<VideoInfo[]> {
   return videos;
 }
 
-// ─── Gemini – סיכום לפי נושאים ──────────────────────────────────────────────
+// ─── Claude Code – סיכום לפי נושאים ──────────────────────────────────────────────
 
 async function summarizeByTopics(videos: VideoInfo[]): Promise<string> {
   const videosText = videos
@@ -134,24 +140,40 @@ async function summarizeByTopics(videos: VideoInfo[]): Promise<string> {
 
 ${videosText}`;
 
-  const model = "gemini-2.5-flash";
-  const body = JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] });
+  return runClaude(prompt);
+}
 
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`,
-      { method: "POST", headers: { "Content-Type": "application/json" }, body }
-    );
-    if (res.ok) {
-      const data = (await res.json()) as any;
-      console.log(`✅ Gemini responded (model: ${model})`);
-      return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-    }
-    const status = res.status;
-    console.log(`⚠️ ${model} attempt ${attempt} → ${status}, waiting ${attempt * 15}s...`);
-    await new Promise((r) => setTimeout(r, attempt * 15000));
-  }
-  throw new Error("Gemini unavailable after 5 attempts");
+function runClaude(prompt: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    // הפרומפט נשלח דרך stdin; ריצה מתיקייה זמנית כדי לא לטעון הגדרות של פרויקט אחר
+    const child = spawn("claude -p --output-format text", {
+      cwd: os.tmpdir(),
+      shell: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("Claude Code timeout (15 min)"));
+    }, 15 * 60 * 1000);
+    child.stdout.on("data", (d) => (out += d.toString("utf-8")));
+    child.stderr.on("data", (d) => (err += d.toString("utf-8")));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 && out.trim()) {
+        console.log("✅ Claude Code responded");
+        resolve(out.trim());
+      } else {
+        reject(new Error(`Claude Code failed (exit ${code}): ${err.slice(0, 500)}`));
+      }
+    });
+    child.stdin.end(prompt, "utf-8");
+  });
 }
 
 // ─── Email ────────────────────────────────────────────────────────────────────
@@ -199,7 +221,6 @@ async function runDigest() {
 
   const missing = [
     ["MICHA_STOCKS_CHANNEL_ID", CHANNEL_ID],
-    ["GEMINI_API_KEY", GEMINI_API_KEY],
     ["RESEND_API_KEY", RESEND_API_KEY],
     ["EMAIL_TO", EMAIL_TO],
   ]
@@ -212,9 +233,7 @@ async function runDigest() {
   }
 
   const state = loadState();
-  const sinceDate = state.lastRunAt
-    ? new Date(state.lastRunAt)
-    : new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  const sinceDate = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
 
   console.log(`📅 מחפש סרטונים מאז: ${sinceDate.toISOString()}`);
 
@@ -233,7 +252,7 @@ async function runDigest() {
   console.log(`📹 נמצאו ${newVideos.length} סרטונים חדשים`);
   newVideos.forEach((v) => console.log(`  • "${v.title}" (${v.publishedAt.slice(0, 10)})`));
 
-  console.log(`🤖 שולח ל-Gemini...`);
+  console.log(`🤖 שולח ל-Claude Code...`);
   const summary = await summarizeByTopics(newVideos);
 
   const dateStr = new Date().toLocaleDateString("he-IL");

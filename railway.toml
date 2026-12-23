@@ -1,6 +1,8 @@
+# The digest now runs locally (Windows Task Scheduler + Claude Code).
+# Railway run disabled: no cron, start command does nothing.
 [build]
 builder = "nixpacks"
 
 [deploy]
-startCommand = "npx tsx src/index.ts"
-cronSchedule = "0 8 */2 * *"
+startCommand = "echo 'micha-stocks digest runs locally now; Railway disabled'"
+restartPolicyType = "NEVER"
