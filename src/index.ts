@@ -136,6 +136,11 @@ async function summarizeByTopics(videos: VideoInfo[]): Promise<string> {
 
 ---
 
+**שורה ראשונה (חובה):** השורה הראשונה בתשובה שלך תהיה בדיוק בפורמט:
+TOPICS: נושא 1, נושא 2, נושא 3
+עם 2–4 הנושאים המרכזיים שדוברו עליהם, כל נושא במילים ספורות, מופרדים בפסיקים. אחריה מתחיל הסיכום עצמו.
+אל תפתח את הסיכום בכותרת כמו "סיכום מעמיק", "מיכה סטוקס" או תאריכים — התחל ישר מפסקת הפתיחה.
+
 **חשוב:** אל תמציא מידע. אם מידע לא נמצא בתיאורים — אל תכלול אותו. אל תחזור על אותו מידע פעמיים.
 
 ${videosText}`;
@@ -238,9 +243,10 @@ async function runDigest() {
   console.log(`📅 מחפש סרטונים מאז: ${sinceDate.toISOString()}`);
 
   const allVideos = await getRecentVideos(sinceDate);
-  const newVideos = allVideos.filter(
-    (v) => !state.processedVideoIds.includes(v.id)
-  );
+  const DRY_RUN = process.env.DRY_RUN === "1"; // בדיקה: בלי מייל ובלי שמירת state
+  const newVideos = DRY_RUN
+    ? allVideos
+    : allVideos.filter((v) => !state.processedVideoIds.includes(v.id));
 
   if (newVideos.length === 0) {
     console.log("✅ אין סרטונים חדשים.");
@@ -253,18 +259,28 @@ async function runDigest() {
   newVideos.forEach((v) => console.log(`  • "${v.title}" (${v.publishedAt.slice(0, 10)})`));
 
   console.log(`🤖 שולח ל-Claude Code...`);
-  const summary = await summarizeByTopics(newVideos);
+  const raw = await summarizeByTopics(newVideos);
+  const m = raw.match(/^\s*TOPICS:\s*(.+)$/m);
+  const topics = m ? m[1].trim().replace(/[.\s]+$/, "") : "";
+  const summary = m ? raw.replace(m[0], "").trim() : raw;
+  const title = topics ? `סיכום בנושא ${topics}` : "סיכום סרטוני מיכה סטוקס";
 
   const dateStr = new Date().toLocaleDateString("he-IL");
-  const subject = `📊 Micha Stocks Digest – ${dateStr}`;
+  const subject = title;
   const html = `
     <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 800px; margin: auto;">
-      <h1 style="color: #1a365d;">📊 Micha Stocks – סיכום נושאים</h1>
+      <h1 style="color: #1a365d;">${title}</h1>
       <p style="color: #666;">עודכן: ${dateStr} | ${newVideos.length} סרטונים חדשים</p>
       <hr>
       ${markdownToHtml(summary)}
     </div>
   `;
+
+  if (DRY_RUN) {
+    console.log(`🧪 DRY_RUN subject: ${subject}`);
+    console.log(summary.split("\n").slice(0, 3).join("\n"));
+    return;
+  }
 
   console.log("📧 שולח מייל...");
   await sendEmail(subject, html);
